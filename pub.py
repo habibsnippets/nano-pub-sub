@@ -1,51 +1,43 @@
-# creating a zmq context
+# publisher.py  (updated)
+import zmq, time, argparse, sys
 
-import zmq
-import time
-context = zmq.Context() 
+parser = argparse.ArgumentParser()
+parser.add_argument("--n",       type=int,   default=1000)
+parser.add_argument("--payload", type=int,   default=64)
+parser.add_argument("--rate-hz", type=float, default=0)   # 0 = flood
+args = parser.parse_args()
 
-socket = context.socket(zmq.PUB)
+context = zmq.Context()
 
-#bind socket to a port
-socket.bind("tcp://*:5555")
+pub = context.socket(zmq.PUB)
+pub.bind("tcp://*:5555")
 
+sub = context.socket(zmq.SUB)
+sub.connect("tcp://localhost:5556")
+sub.setsockopt(zmq.SUBSCRIBE, b"")
 
-#before sending string give time for the subs to connect
-#time.sleep(1)   
+time.sleep(0.5)
 
+payload = b"x" * args.payload
+interval = (1.0 / args.rate_hz) if args.rate_hz > 0 else 0
 
-#count the seq number
-seq=0   
+print("seq,rtt_ms", flush=True)   # CSV header
 
+drops = 0
+for seq in range(args.n):
+    send_time = time.time_ns()
+    pub.send_multipart([str(seq).encode(), str(send_time).encode(), payload])
 
+    # non-blocking recv with timeout so we can detect drops
+    if sub.poll(timeout=500):     # 500ms timeout
+        sub.recv_multipart()
+        recv_time = time.time_ns()
+        rtt_ms = (recv_time - send_time) / 1_000_000
+        print(f"{seq},{rtt_ms:.4f}", flush=True)
+    else:
+        drops += 1
 
-while True:
-    #current time in ns
-    send_time=time.time_ns()    
-    #convert num to string then to bytes
-    seq_bytes = str(seq).encode()
-    time_bytes = str(send_time).encode()
+    if interval > 0:
+        time.sleep(interval)
 
-    # so i want to send multiple parts of the message - seq + time
-    socket.send_multipart([seq_bytes,time_bytes])
-
-    print("Sent:", seq, send_time)
-
-    #increment the seq num
-    seq+=1
-
-    #topic="sensor"
-    #data="temperature=25"   
-    # message=f"{topic} {data}"
-    # socket.send_string(message) #equivalent to socket.send(b"sensor temperature=25") ,send_string() is a wrapper over send()
-    # '''
-    # zeromq does not send raw bytes directly using send()
-    # it wraps them into a message frame , m =[byte array]
-    # '''
-    # print("Sent:", message)
-    time.sleep(1)   
-
-
-#clean up
-socket.close()
-context.destroy()
+print(f"#drops={drops}", flush=True)   # metadata line at end
